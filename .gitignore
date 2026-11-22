@@ -1,0 +1,10 @@
+# benchmark clone (not vendored; see README "Reproduce")
+tau2-bench/
+.env
+*.log
+*.out
+ollama-serve.*
+.ruff_cache/
+__pycache__/
+paper/*.aux
+paper/*.toc

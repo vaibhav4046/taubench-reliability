@@ -1,0 +1,5 @@
+results/dev_baseline/results.json: sims=30 wall_min=83.8 mean_sim_min=3.90 mean_agent_msgs=14.4 reasons={'USER_STOP': 29, 'INFRASTRUCTURE_ERROR': 1}
+results/dev_guard_v1/results.json: sims=30 wall_min=119.0 mean_sim_min=3.67 mean_agent_msgs=14.9 reasons={'USER_STOP': 29, 'INFRASTRUCTURE_ERROR': 1}
+results/dev_guard_v2/results.json: sims=30 wall_min=57.4 mean_sim_min=2.44 mean_agent_msgs=15.1 reasons={'USER_STOP': 30}
+results/test_baseline/results.json: sims=40 wall_min=43.6 mean_sim_min=1.83 mean_agent_msgs=12.8 reasons={'USER_STOP': 40}
+results/test_final/results.json: sims=40 wall_min=50.9 mean_sim_min=2.05 mean_agent_msgs=13.8 reasons={'USER_STOP': 40}

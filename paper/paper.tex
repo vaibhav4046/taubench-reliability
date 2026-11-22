@@ -1,0 +1,236 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\setlength{\parskip}{0.4em}
+
+\title{Prompt Rules Help, a Same-Model Verifier Hurts:\\
+A Small Held-Out Study of Agent Reliability on $\tau^2$-bench Retail}
+\author{Vaibhav Lalwani\\\small\url{https://github.com/vaibhav4046/taubench-reliability}}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Tool-using conversational agents are often inconsistent: they solve a task on one attempt
+and fail it on the next. We study two domain-agnostic interventions on the retail domain
+of $\tau^2$-bench~\cite{barres2025tau2} with a small local model (qwen3.5:4b, Q4\_K\_M), which
+also serves as user simulator and assertion judge. A pre-execution verifier that reviews every
+state-changing tool call with the same model \emph{reduced} dev pass\textasciicircum1 from 0.433
+to 0.233, mainly by blocking valid actions and pushing the agent to give up. Four general
+``working rules'' added to the system prompt raised dev pass\textasciicircum1 to 0.600 and, on a
+held-out set of 20 tasks run once, raised pass\textasciicircum1 from 0.375 to 0.450 and
+pass\textasciicircum2 from 0.200 to 0.350. The held-out difference (4 tasks better, 2 worse) is
+not statistically significant. We release all raw results, scripts and commands.
+\end{abstract}
+
+\section{Introduction}
+$\tau$-bench~\cite{yao2024tau} evaluates agents that talk to a simulated user and act on a
+database through tools under a written policy. Its main contribution beyond accuracy is the
+pass\textasciicircum$k$ metric: the probability that the agent solves the same task in all
+$k$ independent trials. For a deployed agent this is the quantity that matters, because a
+customer does not get to retry. $\tau^2$-bench~\cite{barres2025tau2} extends the benchmark and
+keeps pass\textasciicircum$k$.
+
+Many proposed fixes for agent reliability add an LLM ``critic'' or ``guard'' around the agent.
+Such checks cost extra calls, and their own error rate is rarely measured. We ask two
+practical questions under a strict protocol (dev/test split, test run once): (1) does a
+same-model write verifier make a small agent more reliable, and (2) do general behavioural
+rules in the prompt help, and does the help survive on held-out tasks?
+
+Our contributions are modest and empirical:
+\begin{itemize}\setlength\itemsep{0em}
+\item A negative result: a verifier built from the same small model lowers pass\textasciicircum$k$
+  by blocking correct actions, and blocked agents tend to give up or hand off.
+\item A positive but non-significant held-out result for four domain-agnostic prompt rules,
+  with a larger gain at $k{=}2$ than at $k{=}1$.
+\item A rule-based failure taxonomy and a fully local, \$0 reproduction recipe, including a
+  fix for a client/server keep-alive hang that otherwise stalls every run.
+\end{itemize}
+
+\section{Setup}
+\paragraph{Benchmark.} $\tau^2$-bench at commit \texttt{768f3d8}, retail domain. The reward is
+1 only if the final database state equals the annotated goal state \emph{and} the task's
+natural-language assertions are judged satisfied (the retail reward basis is DB and
+NL\_ASSERTION). We also report a judge-free ``DB-only'' variant that scores the database check
+alone.
+
+\paragraph{Model and serving.} qwen3.5:4b (4.2B parameters, GGUF Q4\_K\_M) served by
+llama.cpp's \texttt{llama-server}~\cite{llamacpp} on an RTX~3050 6\,GB laptop GPU, with two
+parallel slots of 16k context, q8\_0 KV cache, temperature 0, thinking disabled, and
+\texttt{max\_tokens}=768. The same model plays the agent, the user simulator and the
+NL-assertion judge. No paid API was used.
+
+\paragraph{Split and protocol.} $\tau^2$-bench ships an official retail train/test split (74/40
+tasks). With a fixed seed (2026) we sample a \emph{dev} set of 15 train tasks and a \emph{test}
+set of 20 test tasks. Each task is run $k{=}2$ times (seed 300). Interventions were designed
+and selected on dev only, under the rule ``keep a change only if dev pass\textasciicircum$k$
+improves''. After the final configuration was frozen, the test set was run exactly once per
+arm. No task-specific rules were written and expected actions were never copied into the agent.
+pass\textasciicircum$k$ is computed with $\tau^2$-bench's own estimator, the mean over tasks of
+$\binom{c}{k}/\binom{n}{k}$ for $c$ successes in $n$ trials.
+
+\paragraph{Engineering note.} Early runs stalled for exactly 600\,s on some calls. The cause was
+that \texttt{llama-server} closes idle keep-alive connections while the HTTP client reuses the
+dead socket and waits for the full read timeout. Sending \texttt{Connection: close} on every
+request removed the stall. A per-call timeout (180\,s) and output cap stop the small model from
+rambling.
+
+\section{Interventions}
+All interventions subclass $\tau^2$-bench's stock \texttt{LLMAgent} and use only what every
+agent receives: the policy text and each tool's READ/WRITE type (set by the domain's tool
+decorator). They are switched on by name.
+
+\paragraph{\texttt{verify}: pre-execution write check.} When the agent proposes a WRITE tool
+call, a second call to the same model receives the raw policy, the transcript and the proposed
+call. It must approve only if the action is allowed by policy, explicitly confirmed by the user
+when required, has every argument grounded in the user's words or an earlier tool result
+(including matching every requested attribute when selecting a variant), and matches the
+user's intent. A rejected call is not executed. The agent sees a synthetic tool error
+``BLOCKED by pre-execution check: \emph{reason}'' and regenerates, at most twice per turn.
+Unparseable verdicts are treated as approval.
+
+\paragraph{\texttt{prompt}: working rules.} Four rules are appended to the system prompt, written
+from the dev failure taxonomy (Section~\ref{sec:tax}) but phrased with no domain content:
+(i) list every separate user request and check all are done or dropped before ending;
+(ii) when choosing by attributes, compare every attribute of every candidate and say why;
+(iii) if the user lacks a detail, look in already-retrieved information first and offer it;
+(iv) do exactly the requested action, never a bigger substitute.
+
+\paragraph{\texttt{retry}: malformed tool-call JSON.} In $\tau^2$-bench, a tool call whose
+arguments are not valid JSON ends the episode as an infrastructure error (reward 0). With
+\texttt{retry}, the agent discards that sample and resamples at temperature 0.7, up to two
+more times.
+
+\section{Results}
+Table~\ref{tab:main} lists all five runs. The dev baseline had one infrastructure error from
+malformed JSON; it is counted as a failure, as in $\tau^2$-bench.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llcccccc}
+\toprule
+Split & Arm & Tasks$\times k$ & p\textasciicircum1 & p\textasciicircum2 & DB p\textasciicircum1 & DB p\textasciicircum2 & Infra \\
+\midrule
+dev  & baseline              & 15$\times$2 & 0.433 & 0.200 & 0.433 & 0.200 & 1 \\
+dev  & v1: prompt + verify   & 15$\times$2 & 0.233 & 0.067 & 0.233 & 0.067 & 1 \\
+dev  & v2: prompt + retry    & 15$\times$2 & 0.600 & 0.400 & 0.600 & 0.400 & 0 \\
+\midrule
+test & baseline              & 20$\times$2 & \textbf{0.375} & \textbf{0.200} & 0.425 & 0.250 & 0 \\
+test & final (prompt + retry)& 20$\times$2 & \textbf{0.450} & \textbf{0.350} & 0.475 & 0.400 & 0 \\
+\bottomrule
+\end{tabular}
+\caption{pass\textasciicircum$k$ (p\textasciicircum$k$) on the dev and held-out test sets.
+``DB'' columns ignore the NL-assertion judge. ``Infra'' counts episodes ended by an
+infrastructure error. Values from \texttt{results/summary.json}.}
+\label{tab:main}
+\end{table}
+
+\paragraph{The verifier hurts.} Combining the rules with the verifier (v1) almost halved dev
+pass\textasciicircum1. Section~\ref{sec:tax} shows why: runs with no write at all rose from 5 to
+11 and handoffs to a human from 2 to 5. In the transcripts, the reviewer rejected calls the
+user had already confirmed, and the agent's handoff summaries state that ``the system is
+blocking'' the change. We did not log the number of blocks, so this mechanism rests on reading
+transcripts rather than on a count.
+
+\paragraph{The rules help on dev.} Without the verifier (v2), dev pass\textasciicircum1 rose from
+0.433 to 0.600 and pass\textasciicircum2 from 0.200 to 0.400, with no infrastructure errors.
+The JSON retry never fired in v2 or in the final test run (0 resamples logged), so the change is
+attributable to the prompt rules. v2 was selected as the final configuration.
+
+\paragraph{Held-out test.} On the 20 test tasks the final configuration improved
+pass\textasciicircum1 by 0.075 (0.375 to 0.450; 15/40 to 18/40 episodes) and
+pass\textasciicircum2 by 0.150 (0.200 to 0.350; 4 to 7 tasks solved in both trials). The
+judge-free DB-only scores move the same way. Per task, 4 tasks improved (IDs 40, 51, 68, 86),
+2 got worse (38, 74) and 14 were unchanged. An exact two-sided sign test on the 6 changed tasks
+gives $p=0.69$, so the held-out difference is not statistically significant. The dev gain
+(+0.167 pass\textasciicircum1) shrank by more than half on test (+0.075), consistent with some
+fitting to the 15 dev tasks the rules were written from.
+
+\section{Failure Taxonomy}\label{sec:tax}
+\texttt{scripts/taxonomy.py} assigns each failed episode exactly one label by comparing the
+agent's state-changing calls with the task's expected write actions, in this order:
+infrastructure error; transfer to a human; no write at all; a write with the right tool but
+different arguments; a write with a tool not in the expected actions; all writes correct but
+some missing; other. No LLM is involved.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+Label & dev base & dev v1 & dev v2 & test base & test final \\
+\midrule
+transfer to human           & 2 & 5  & 2 & 10 & 7 \\
+no write at all             & 5 & 11 & 1 & 4  & 4 \\
+right tool, wrong arguments & 7 & 5  & 8 & 3  & 3 \\
+wrong or extra tool         & 0 & 0  & 0 & 5  & 4 \\
+incomplete                  & 2 & 1  & 1 & 3  & 4 \\
+infrastructure error        & 1 & 1  & 0 & 0  & 0 \\
+\midrule
+failed episodes             & 17 & 23 & 12 & 25 & 22 \\
+\bottomrule
+\end{tabular}
+\caption{Rule-based failure labels (\texttt{results/taxonomy.jsonl}). Dev runs have 30
+episodes, test runs 40.}
+\label{tab:tax}
+\end{table}
+
+Reading the dev-baseline failures by hand, most ``wrong arguments'' cases were the wrong
+product variant: the agent found the right product but chose an option that did not match
+every attribute the user asked for. Several ``no write'' episodes began with the 4B user
+simulator inventing details, such as a non-existent order ID or address, which the agent then
+could not resolve. These observations motivated rules (ii) and (iii). On the test set the
+largest category for both arms is transfer to a human (10 baseline, 7 final), which the rules
+reduce somewhat; wrong-argument errors, which dominated dev, are rarer there.
+
+\section{Cost}
+All calls went to the local server, so API cost was \$0. Wall-clock time per run was 83.8 min
+(dev baseline), 119.0 (dev v1), 57.4 (dev v2), 43.6 (test baseline) and 50.9 (test final),
+about 5.9 GPU-hours in total (\texttt{results/runinfo.txt}). Wall-clock times varied with background load on the laptop and should not be read as a
+latency comparison; the verifier adds one model call per proposed write.
+
+\section{Limitations}
+\begin{itemize}\setlength\itemsep{0em}
+\item \textbf{Sample size.} 15 dev and 20 test tasks, $k{=}2$, one seed. The held-out difference
+  is not significant; confidence intervals at this size are wide.
+\item \textbf{One small model in every role.} User-simulator and judge errors affect both arms
+  equally in expectation but add noise, and the absolute scores are not comparable to published
+  $\tau^2$-bench results, which use the full task set and stronger models.
+\item \textbf{Dev overfitting.} The rules were written after reading dev failures; dev numbers
+  for v2 are optimistic. Only the test row is a fair estimate.
+\item \textbf{Missing ablations.} We did not run the verifier alone, the verifier with a stronger
+  reviewer model, or the retry alone (it never triggered). The negative verifier result should
+  therefore be read as ``a same-size reviewer hurts'', not ``verifiers hurt''.
+\end{itemize}
+
+\section{Conclusion}
+For a small local agent on $\tau^2$-bench retail, a few general working rules in the prompt
+gave a modest held-out improvement that was larger at $k{=}2$ than at $k{=}1$, while an LLM
+verifier built from the same model made the agent markedly less reliable on dev. The practical
+lesson is to measure a guard's own false-block rate before deploying it, and to evaluate
+reliability changes with pass\textasciicircum$k$ on held-out tasks run once.
+
+\begin{thebibliography}{9}
+\bibitem{yao2024tau}
+S.~Yao, N.~Shinn, P.~Razavi, and K.~Narasimhan.
+\newblock $\tau$-bench: A benchmark for tool-agent-user interaction in real-world domains.
+\newblock arXiv:2406.12045, 2024. In ICLR 2025.
+
+\bibitem{barres2025tau2}
+V.~Barres, H.~Dong, S.~Ray, X.~Si, and K.~Narasimhan.
+\newblock $\tau^2$-bench: Evaluating conversational agents in a dual-control environment.
+\newblock arXiv:2506.07982, 2025. In ICML 2026, PMLR 306.
+
+\bibitem{llamacpp}
+G.~Gerganov and contributors.
+\newblock llama.cpp: LLM inference in C/C++.
+\newblock \url{https://github.com/ggml-org/llama.cpp}.
+\end{thebibliography}
+
+\end{document}
