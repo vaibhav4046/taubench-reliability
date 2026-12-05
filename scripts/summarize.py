@@ -1,18 +1,35 @@
 """Summarize a tau2 run: pass^k, per-task success counts, token cost.
 
 Usage: uv run --project tau2-bench python scripts/summarize.py <results.json> [...]
-Uses tau2's own loader and pass_hat_k so numbers match `tau2 view`.
+Uses tau2's own loader, and the same pass^k formula as tau2's `pass_hat_k`
+(tau2/metrics/agent_metrics.py @ 768f3d8), so numbers match `tau2 view`.
+The math is kept tau2-free so it can be unit-tested (tests/).
 """
 
 import json
+import math
 import sys
 from collections import defaultdict
 
-from tau2.data_model.simulation import Results
-from tau2.metrics.agent_metrics import pass_hat_k
+
+def pass_hat_k(num_trials: int, success_count: int, k: int) -> float:
+    """pass^k for one task (Yao et al. 2024); identical to tau2's pass_hat_k."""
+    if num_trials < k:
+        raise ValueError(f"Number of trials {num_trials} is less than k {k}.")
+    return math.comb(success_count, k) / math.comb(num_trials, k)
+
+
+def mean_pass_hat_k(rewards_by_task: dict[str, list[float]], k: int) -> float:
+    """Average pass^k over tasks; a trial succeeds when its reward is >= 1."""
+    return sum(
+        pass_hat_k(len(v), sum(1 for r in v if r >= 1.0), k)
+        for v in rewards_by_task.values()
+    ) / len(rewards_by_task)
 
 
 def summarize(path: str) -> dict:
+    from tau2.data_model.simulation import Results
+
     results = Results.load(path)
     by_task: dict[str, list[float]] = defaultdict(list)
     db_only: dict[str, list[float]] = defaultdict(list)  # judge-free: final DB state only
@@ -44,13 +61,8 @@ def summarize(path: str) -> dict:
         },
     }
     for k in range(1, k_max + 1):
-        out[f"pass^{k}"] = sum(
-            pass_hat_k(len(v), sum(1 for r in v if r >= 1.0), k)
-            for v in by_task.values()
-        ) / len(by_task)
-        out[f"db_only_pass^{k}"] = sum(
-            pass_hat_k(len(v), int(sum(v)), k) for v in db_only.values()
-        ) / len(db_only)
+        out[f"pass^{k}"] = mean_pass_hat_k(by_task, k)
+        out[f"db_only_pass^{k}"] = mean_pass_hat_k(db_only, k)
     return out
 
 
