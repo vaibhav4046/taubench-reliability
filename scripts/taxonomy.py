@@ -15,8 +15,6 @@ import json
 import sys
 from collections import Counter
 
-from tau2.data_model.simulation import Results
-
 READ_PREFIXES = ("get_", "find_", "list_", "calculate", "think")
 TRANSFER = "transfer_to_human_agents"
 
@@ -57,6 +55,8 @@ def label(sim, task) -> str:
 
 
 if __name__ == "__main__":
+    from tau2.data_model.simulation import Results
+
     for path in sys.argv[1:]:
         res = Results.load(path)
         tasks = {str(t.id): t for t in res.tasks}
