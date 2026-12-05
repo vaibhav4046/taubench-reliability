@@ -1,5 +1,7 @@
 # taubench-reliability
 
+[![tests](https://github.com/vaibhav4046/taubench-reliability/actions/workflows/tests.yml/badge.svg)](https://github.com/vaibhav4046/taubench-reliability/actions/workflows/tests.yml)
+
 Can a small local model become a more *reliable* customer-service agent on
 [tau2-bench](https://github.com/sierra-research/tau2-bench) without task-specific tricks?
 This repo tries two domain-agnostic fixes on the retail domain, tunes them on a dev split,
@@ -68,6 +70,17 @@ solved: 15/40 to 18/40.
 The JSON-retry never fired in the dev-v2 or test-final runs (0 resamples), so its effect is
 unmeasured; the gain comes from the prompt rules.
 
+### Where the variance comes from
+
+The agent, the user simulator and the judge all run at temperature 0 (`scripts/run_arm.sh`,
+line 8). The only non-zero temperature is the JSON-retry resample (0.7), which never fired.
+So the trial-to-trial differences behind pass^k do not come from sampling. The likely main
+source is llama.cpp batching nondeterminism: the server runs 2 parallel slots
+(`-np 2` in `scripts/start_server.ps1`) with concurrency 2, and which requests share a batch
+changes the floating-point results. This was not measured directly. It limits what pass^k
+means here: it measures consistency under this serving setup, not under sampled decoding.
+A rerun at temperature > 0 with k = 4 is future work.
+
 ## Failure taxonomy
 
 `scripts/taxonomy.py` gives every failed simulation one rule-based label (no LLM), from the
@@ -112,13 +125,17 @@ other load on the laptop, so do not read them as a latency comparison.
 * **Dev set was looked at closely.** The working rules were written after reading dev
   failures. They are generic, but the dev numbers for v2 are optimistic for that reason; only
   the test row is a fair estimate.
+* **Verifier prompt mentions airline fields.** The `verify` prompt in
+  `agent/guarded_agent.py` lists "passengers, flights, cabin" as example arguments, although
+  this study is retail-only. It is left unchanged because the v1 results were produced with it.
 * **Not ablated:** `verify` alone, `verify` with a stronger reviewer model, and `retry` alone
   (it never triggered).
 
 ## Reproduce
 
 Needs `uv`, git, a GPU with ~4 GB free, and a GGUF of qwen3.5:4b (any llama.cpp server on
-`127.0.0.1:8089` works; `scripts/start_server.ps1` is the exact Windows launch line used).
+`127.0.0.1:8089` works; `scripts/start_server.ps1` is the exact Windows launch line used; pass `-ModelPath <gguf>` or
+set `TAUBENCH_MODEL_PATH`).
 
 ```bash
 git clone https://github.com/sierra-research/tau2-bench
@@ -146,12 +163,18 @@ registers `guarded_agent`, and it points tau2's NL-assertion judge at the local 
 (llama-server drops idle keep-alive sockets and the client waited for the full read timeout),
 and `max_tokens` stops the small model from rambling.
 
+## Tests
+
+`pytest` (no GPU, no tau2 install needed) checks the pass^k math and recomputes every pass^k
+value in the results table, and the taxonomy counts, from the committed `results/*/results.json`.
+
 ## Layout
 
 ```
 agent/      guarded_agent.py (the fixes), run.py (tau2 CLI wrapper)
 scripts/    run_arm.sh, make_split.py, summarize.py, taxonomy.py, failures.py, runinfo.py, start_server.ps1
 splits/     dev.txt, test.txt
+tests/      pytest: pass^k math, README table and taxonomy recomputed from results/
 results/    raw tau2 results.json per run + summary.json, taxonomy.jsonl, runinfo.txt
 paper/      paper.tex / paper.pdf (short write-up)
 WRITEUP.md  plain-language summary
